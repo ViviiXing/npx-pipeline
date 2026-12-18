@@ -75,14 +75,16 @@ def step_env(s, probes):
         try:
             log(f"  {pkg:15s} {version(pkg)}")
         except Exception:
-            fail(f"{pkg} not installed"); problems.append(f"{pkg} missing")
+            fail(f"{pkg} not installed")
+            problems.append(f"{pkg} missing")
     import torch
     if torch.cuda.is_available():
         a = torch.rand(2000, 2000, device="cuda")
         _ = (a @ a).sum().item()
         ok(f"CUDA works on {torch.cuda.get_device_name(0)} (torch CUDA build {torch.version.cuda})")
     else:
-        fail("CUDA not available"); problems.append("no CUDA")
+        fail("CUDA not available")
+        problems.append("no CUDA")
     if shutil.which("phy"):
         ok(f"phy found: {shutil.which('phy')}")
     else:
@@ -192,7 +194,6 @@ def step_region(s, probes, only_missing=False):
         s.mark(p, "region", region=region)
 
 
-
 def _sort_one(s, p, nblocks):
     from npxpipe.sorting import run_full, existing_results, archive_results
     ap = s.ap_dir(p)
@@ -235,6 +236,7 @@ def step_sort(s, probes):
 def step_drift(s, probes):
     header("DRIFT: drift figure and residual-drift check")
     from npxpipe.drift import plot_drift, check_drift
+
     def record(p, res):
         s.probe_state(p)["drift"] = {k: res.get(k) for k in ("verdict", "unit_residual_median_um",
                                                              "max_bin_residual_um", "nonrigid_um")}
@@ -412,7 +414,7 @@ def main():
         log(traceback.format_exc())
         fail("unexpected error - the full message is above and in npx_pipeline_log.txt")
         sys.exit(1)
-    log(f"##### pipeline ended normally")
+    log("##### pipeline ended normally")
 
 
 if __name__ == "__main__":
