@@ -14,3 +14,6 @@ postprocess_preview/
 # Editor settings (keep tasks.json)
 .vscode/*
 !.vscode/tasks.json
+
+# last session folder used (machine-specific)
+.last_session

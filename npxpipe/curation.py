@@ -115,7 +115,7 @@ def check_curation(ap_dir):
     key = "quality" if "quality" in s.get_property_keys() else "group"
     labels = pd.Series(s.get_property(key), index=s.get_unit_ids()).astype(object)
     labels = labels.where(labels.notna(), "unlabeled")
-    counts = labels.value_counts().to_dict()
+    counts = {str(k): int(v) for k, v in labels.value_counts().items()}   # plain ints for the JSON state
     log(f"  manual labels ({key}): {counts}")
 
     count_phy = pd.Series(now_).value_counts()

@@ -6,7 +6,8 @@
     {
       "id": "session",
       "type": "promptString",
-      "description": "Session folder (the one that contains 'Record Node 101'), e.g. D:\\xyw\\newsorting\\NPX\\Rawdata\\RHA1-000385_2026-10-21_14-09-44"
+      "description": "Session folder (contains 'Record Node 101'). Leave EMPTY to use the last session again.",
+      "default": ""
     },
     {
       "id": "step",

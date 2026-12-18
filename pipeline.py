@@ -168,14 +168,28 @@ def step_badch(s, probes):
         s.mark(p, "badch", removed=sorted(remove))
 
 
-def step_region(s, probes):
+def region_missing(s, p):
+    """True if no (non-empty) brain region is stored for probe p."""
+    return not str(s.probe_state(p).get("region", "")).strip()
+
+
+def step_region(s, probes, only_missing=False):
+    """Ask the brain region per probe. The region is stored PER PROBE, so running the
+    pipeline later for another probe (e.g. --probes ProbeB) still asks for that probe."""
     header("REGION: brain region of each probe")
     for p in s.probes(probes):
+        if only_missing and not region_missing(s, p):
+            log(f"  {p}: region already set ({s.probe_state(p)['region']})")
+            continue
         ps = s.probe_state(p)
         serial = ps.get("inspect", {}).get("serial_number", "?")
-        ps["region"] = ask_text(f"  {p} (serial {serial}) region", ps.get("region", ""))
-    s.save()
-    s.mark(None, "region")
+        while True:
+            region = ask_text(f"  {p} (serial {serial}) region", ps.get("region", "")).strip()
+            if region:
+                break
+            print("  Please type a region name (it is stored with the sorting and used for cell typing).")
+        ps["region"] = region
+        s.mark(p, "region", region=region)
 
 
 
@@ -202,8 +216,13 @@ def step_sort(s, probes):
     header("SORT: Kilosort4 on the whole recording (results go into each AP folder)")
     todo = s.probes(probes)
     for p in todo:
+        if "inspect" not in s.probe_state(p):
+            raise StopPipeline(f"{p}: not inspected yet - run 'inspect' first")
         if "bad_channel_ids" not in s.probe_state(p):
             raise StopPipeline(f"{p}: bad channels not confirmed - run 'badch' first")
+    # the region is written into run_meta.json at sorting time, so make sure every probe has one
+    if any(region_missing(s, p) for p in todo):
+        step_region(s, todo, only_missing=True)
     est = sum(s.probe_state(p)["inspect"]["duration_s"] for p in todo) / 60 * 0.8
     log(f"  probes: {todo} | rough time: {est:.0f}-{est*1.5:.0f} min in total")
     if not ask_yes_no("Start sorting now?", default=True):
@@ -216,23 +235,33 @@ def step_sort(s, probes):
 def step_drift(s, probes):
     header("DRIFT: drift figure and residual-drift check")
     from npxpipe.drift import plot_drift, check_drift
-    for p in s.probes(probes):
-        ap = s.ap_dir(p)
-        log(f"\n  --- {p} ({s.probe_state(p).get('region', '')}) ---")
-        png = plot_drift(ap, f"{p} ({s.probe_state(p).get('region', '')})")
-        res = check_drift(ap)
-        open_file(png)
+    def record(p, res):
         s.probe_state(p)["drift"] = {k: res.get(k) for k in ("verdict", "unit_residual_median_um",
                                                              "max_bin_residual_um", "nonrigid_um")}
         s.mark(p, "drift", verdict=res["verdict"])
+
+    for p in s.probes(probes):
+        ap = s.ap_dir(p)
+        region = s.probe_state(p).get('region', '')
+        log(f"\n  --- {p} ({region}) ---")
+        if "sort" not in s.probe_state(p).get("done", {}):
+            warn(f"{p}: not sorted yet - skipped")
+            continue
+        png = plot_drift(ap, f"{p} ({region})")
+        res = check_drift(ap)
+        open_file(png)
+        record(p, res)
         current = s.probe_state(p).get("sort", {}).get("nblocks", config.DEFAULT_NBLOCKS)
         if res["need_more_blocks"] is None or res["need_more_blocks"]:
             log(f"  look at {png.name}: are the horizontal bands tilted or bent?")
             if current < config.ALT_NBLOCKS and ask_yes_no(
                     f"  Re-sort {p} with nblocks={config.ALT_NBLOCKS}? (old result goes to _previous_runs)", default=False):
-                _sort_one(s, p, config.ALT_NBLOCKS)
-                plot_drift(ap, f"{p} nblocks={config.ALT_NBLOCKS}")
-                check_drift(ap)
+                if _sort_one(s, p, config.ALT_NBLOCKS) is None:
+                    continue          # user kept the old result
+                png = plot_drift(ap, f"{p} ({region}) nblocks={config.ALT_NBLOCKS}")
+                res = check_drift(ap)
+                open_file(png)
+                record(p, res)        # state now describes the NEW sorting
         else:
             ok(f"{p}: drift is small, no re-sort needed")
 
@@ -332,8 +361,20 @@ def main():
     ap.add_argument("--redo", action="store_true", help="in 'all', also repeat steps already done")
     args = ap.parse_args()
 
-    root = args.session or input("Session folder (paste the path, quotes are fine): ").strip().strip('"')
+    # remember the last session folder, so it need not be typed again next time
+    from pathlib import Path
+    last_file = Path(__file__).resolve().parent / ".last_session"
+    last = last_file.read_text(encoding="utf-8-sig").strip().strip('"') if last_file.exists() else ""
+    root = args.session
+    if not root:
+        if last:
+            print(f"Session folder: {last}")
+            ans = input("  Enter = use this one, or paste another path: ").strip().strip('"')
+            root = ans or last
+        else:
+            root = input("Session folder (paste the path, quotes are fine): ").strip().strip('"')
     s = Session(root)
+    last_file.write_text(str(s.root), encoding="utf-8")
     set_log_file(s.log_path)
     probes = [x.strip() for x in args.probes.split(",") if x.strip()] or None
     log(f"\n##### pipeline started | session {s.root} | step {args.step} | probes {probes or 'all'}")
@@ -343,12 +384,20 @@ def main():
             STEP_FUNCS[args.step](s, probes)
         else:
             for step in ALL_SEQUENCE:
-                done = s.is_done(None, step) if step in ("env", "region") else \
-                    (bool(s.state["probes"]) and all(s.is_done(p, step) for p in s.probes(probes)))
-                if done and not args.redo and step not in ("phy",):
+                if step == "env":
+                    done = s.is_done(None, step)
+                elif step == "region":
+                    # per probe: done only when every selected probe has a region
+                    done = bool(s.state["probes"]) and not any(region_missing(s, p) for p in s.probes(probes))
+                else:
+                    done = bool(s.state["probes"]) and all(s.is_done(p, step) for p in s.probes(probes))
+                if done and not args.redo:
                     log(f"\n  [skip] '{step}' already done (use --redo or --step {step} to repeat)")
                     continue
-                STEP_FUNCS[step](s, probes)
+                if step == "region":
+                    step_region(s, probes, only_missing=not args.redo)
+                else:
+                    STEP_FUNCS[step](s, probes)
             header("SORTING FINISHED")
             step_status(s, probes)
             log("\n  Next: manual curation in Phy, one probe at a time, e.g.")

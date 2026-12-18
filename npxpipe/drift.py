@@ -105,9 +105,14 @@ def check_drift(ap_dir):
         flag = "  <-- above tolerance" if v["median_residual_um"] >= config.DRIFT_TOL_UM else ""
         log(f"    {k:>11s} um  units {v['n_units']:3d}  median residual {v['median_residual_um']:5.2f} um{flag}")
 
-    worst = max(v["median_residual_um"] for v in bins.values())
-    B = np.vstack(bin_traj)
-    nonrigid = float(np.nanmax(np.nanpercentile(B, 95, axis=0) - np.nanpercentile(B, 5, axis=0))) if len(B) > 1 else 0.0
+    if bins:
+        worst = max(v["median_residual_um"] for v in bins.values())
+        B = np.vstack(bin_traj)
+        nonrigid = float(np.nanmax(np.nanpercentile(B, 95, axis=0) - np.nanpercentile(B, 5, axis=0))) if len(B) > 1 else 0.0
+    else:
+        # stable units too spread out: no depth bin has >= 2 units -> judge from all units together
+        log("  no depth bin has >= 2 stable units; using all units together")
+        worst, nonrigid = float(np.median(resid)), 0.0
     need = bool(worst >= config.DRIFT_TOL_UM or nonrigid >= config.DRIFT_TOL_UM)
     res.update(bins=bins, unit_residual_median_um=float(np.median(resid)),
                unit_residual_p90_um=float(np.percentile(resid, 90)),
